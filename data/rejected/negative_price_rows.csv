@@ -1,0 +1,1 @@
+Invoice,StockCode,Description,Quantity,InvoiceDate,Price,Customer ID,Country,source_row_id,is_cancellation,is_stock_writeoff,customer_id_missing,is_non_product,is_free_sample
