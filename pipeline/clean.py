@@ -2,37 +2,69 @@ import pandas as pd
 from pathlib import Path
 from decimal import Decimal
 
-# Find project folders
+from pipeline.cleaning_rules import (
+    remove_exact_duplicates,
+    cancellation_flags,
+    stock_writeoff_flags,
+    normalize_customer_ids,
+    non_product_flags,
+    price_flags,
+    calculate_gross_gbp,
+    apply_exchange_rates,
+    map_country_regions
+)
+# Find project folder
 ROOT = Path(__file__).resolve().parents[1]
+
+# Raw data folder
 RAW = ROOT / "data" / "raw"
 
-df1 = pd.read_csv(RAW / "sheet1_raw.csv")
-df2 = pd.read_csv(RAW / "sheet2_raw.csv", header=None)
+# Complete company dataset
+FILE = RAW / "online_retail_II.csv"
 
+if not FILE.exists():
+    raise FileNotFoundError("Complete dataset not found!")
+
+# Expected column names
 columns = [
     "Invoice", "StockCode", "Description",
     "Quantity", "InvoiceDate", "Price",
     "Customer ID", "Country"
 ]
-df2.columns = columns
 
-df = pd.concat([df1, df2], ignore_index=True)
+# Read complete dataset
+df = pd.read_csv(
+    FILE,
+    encoding="utf-8",
+    low_memory=False
+)
 
-# Create a reference for each original row
-df["source_row_id"] = df.index + 1
+# Verify columns
+if list(df.columns) != columns:
+    raise ValueError("Dataset columns do not match!")
+
+# Keep expected columns
+df = df[columns].copy()
+
+# Create original row reference
+df["source_row_id"] = range(1, len(df) + 1)
 
 # Store data quality issues
 quality_issues = []
+
+print("Total raw rows:", len(df))
+
 
 
 # R1: Remove exact duplicates
 
 before = len(df)
 
-# Find duplicates without considering source_row_id
-duplicate_mask = df.drop(columns=["source_row_id"]).duplicated(
-    keep="first"
-)
+# Use tested cleaning function
+df_after_r1, duplicate_mask = remove_exact_duplicates(df)
+
+# Record duplicate rows before removing them
+duplicates = df[duplicate_mask]
 
 # Record duplicate rows before removing them
 duplicates = df[duplicate_mask]
@@ -46,7 +78,7 @@ for row in duplicates.itertuples(index=False):
     ))
 
 # Remove duplicate rows
-df = df[~duplicate_mask].copy()
+df = df_after_r1
 
 after = len(df)
 
@@ -58,12 +90,14 @@ print("Rows after R1:", after)
 
 # R2: Identify cancellations and stock write-offs
 
-df["is_cancellation"] = (
-    df["Invoice"].astype("string").str.startswith("C", na=False)
+# Use tested functions for R2
+df["is_cancellation"] = cancellation_flags(
+    df["Invoice"]
 )
 
-df["is_stock_writeoff"] = (
-    (df["Quantity"] < 0) & (~df["is_cancellation"])
+df["is_stock_writeoff"] = stock_writeoff_flags(
+    df["Quantity"],
+    df["is_cancellation"]
 )
 
 # Record cancellation rows
@@ -97,12 +131,12 @@ print("Stock write-off rows:", stock_writeoffs)
 print("Rows after R2:", len(df))
 
 
+
 # R3: Handle customers without an ID
 
-# Identify missing customer IDs
-df["customer_id_missing"] = (
-    df["Customer ID"].isna() |
-    df["Customer ID"].astype("string").str.strip().eq("")
+# Use tested function to normalize customer IDs
+df["Customer ID"], df["customer_id_missing"] = (
+    normalize_customer_ids(df["Customer ID"])
 )
 
 # Record missing customer ID rows
@@ -116,22 +150,12 @@ for row in missing_rows.itertuples(index=False):
         "Replaced with UNKNOWN_CUSTOMER"
     ))
 
-# Convert customer IDs to text
-df["Customer ID"] = (
-    df["Customer ID"].astype("string").str.strip()
-    .str.replace(r"\.0$", "", regex=True)
-)
-
-# Give missing customers one common placeholder
-df.loc[df["customer_id_missing"], "Customer ID"] = "UNKNOWN_CUSTOMER"
-
 # Display results
 missing_customers = df["customer_id_missing"].sum()
 
 print("\nR3 - MISSING CUSTOMER CHECK")
 print("Missing customer rows:", missing_customers)
 print("Rows after R3:", len(df))
-
 
 
 # R4: Identify non-product codes
@@ -144,10 +168,11 @@ exclude_codes = (
     non_products["stock_code"].astype(str).str.strip().str.upper()
 )
 
-df["is_non_product"] = (
-    df["StockCode"].astype(str).str.strip().str.upper().isin(exclude_codes)
+# Use tested function for R4
+df["is_non_product"] = non_product_flags(
+    df["StockCode"],
+    exclude_codes
 )
-
 # Record non-product rows
 non_product_rows = df[df["is_non_product"]]
 
@@ -168,8 +193,10 @@ print("Rows after R4:", len(df))
 
 # R5: Check odd prices
 
-# Identify free samples (zero price)
-df["is_free_sample"] = df["Price"] == 0
+# Use tested function for R5
+df["is_free_sample"], negative_price_mask = price_flags(
+    df["Price"]
+)
 
 # Record free sample rows
 free_sample_rows = df[df["is_free_sample"]]
@@ -183,7 +210,7 @@ for row in free_sample_rows.itertuples(index=False):
     ))
 
 # Identify negative prices (mistakes)
-negative_prices = df[df["Price"] < 0].copy()
+negative_prices = df[negative_price_mask].copy()
 
 # Record negative price rows
 for row in negative_prices.itertuples(index=False):
@@ -214,12 +241,10 @@ print("Rows after R5:", len(df))
 
 # R6: Calculate line total using Decimal
 
-df["gross_gbp"] = [
-    (Decimal(str(qty)) * Decimal(str(price))).quantize(
-        Decimal("0.01")
-    )
-    for qty, price in zip(df["Quantity"], df["Price"])
-]
+df["gross_gbp"] = calculate_gross_gbp(
+    df["Quantity"],
+    df["Price"]
+)   
 
 print("\nR6 - LINE TOTAL CHECK")
 print("Rows with line totals:", len(df))
@@ -231,6 +256,8 @@ for amount in df["gross_gbp"].head():
 
 
 
+
+
 # R7: Convert GBP to USD using historical exchange rates
 
 # Read exchange rate reference file
@@ -238,46 +265,8 @@ fx = pd.read_csv(
     ROOT / "data" / "reference" / "fx_rates_gbp_usd.csv"
 )
 
-# Keep only GBP to USD rates
-fx = fx[
-    (fx["from_currency"].str.upper() == "GBP") &
-    (fx["to_currency"].str.upper() == "USD")
-].copy()
-
-# Convert dates into datetime format
-df["InvoiceDate"] = pd.to_datetime(
-    df["InvoiceDate"], errors="coerce"
-)
-
-fx["rate_date"] = pd.to_datetime(
-    fx["rate_date"], errors="coerce"
-)
-
-# Check for invalid dates
-if df["InvoiceDate"].isna().any():
-    raise ValueError("Some invoice dates are invalid.")
-
-if fx["rate_date"].isna().any():
-    raise ValueError("Some exchange rate dates are invalid.")
-
-# Keep original row order
-df["_row_order"] = range(len(df))
-
-# Sort both datasets by date
-df = df.sort_values("InvoiceDate")
-fx = fx.sort_values("rate_date")
-
-# Match each invoice with the latest earlier or same-day rate
-df = pd.merge_asof(
-    df,
-    fx[["rate_date", "rate"]],
-    left_on="InvoiceDate",
-    right_on="rate_date",
-    direction="backward"
-)
-
-# Check whether any exchange rate is missing
-missing_rate_rows = df[df["rate"].isna()]
+# Use tested R7 function
+df, missing_rate_rows = apply_exchange_rates(df, fx)
 
 # Record missing exchange rate issues
 for row in missing_rate_rows.itertuples(index=False):
@@ -299,30 +288,9 @@ if missing_rates > 0:
         "Some rows have no available earlier exchange rate."
     )
 
-# Save the exchange rate and its date
-df = df.rename(columns={
-    "rate": "fx_rate_used",
-    "rate_date": "fx_rate_date"
-})
-
-# Calculate USD using Decimal and round to 2 decimals
-df["gross_usd"] = [
-    (Decimal(str(amount)) * Decimal(str(rate))).quantize(
-        Decimal("0.01")
-    )
-    for amount, rate in zip(
-        df["gross_gbp"], df["fx_rate_used"]
-    )
-]
-
-# Restore original row order
-df = df.sort_values("_row_order").drop(columns="_row_order")
-df = df.reset_index(drop=True)
-
 print("Rows after currency conversion:", len(df))
 print("First 5 USD line totals:")
 print(df["gross_usd"].head())
-
 
 
 # R8: Map country and region

@@ -36,8 +36,6 @@ def customer_summary(customer_id: str):
         query = """
             SELECT
                 c.customer_id,
-                co.country_name,
-                co.region,
                 MIN(d.full_date) AS first_order_date,
                 MAX(d.full_date) AS last_order_date,
                 COUNT(DISTINCT f.invoice) AS total_invoices,
@@ -49,18 +47,12 @@ def customer_summary(customer_id: str):
             JOIN fact_invoice_lines f
                 ON c.customer_key = f.customer_key
 
-            JOIN dim_country co
-                ON f.country_key = co.country_key
-
             JOIN dim_date d
                 ON f.date_key = d.date_key
 
             WHERE c.customer_id = %s
 
-            GROUP BY
-                c.customer_id,
-                co.country_name,
-                co.region
+            GROUP BY c.customer_id
         """
 
         cursor.execute(query, (customer_id,))
@@ -77,7 +69,6 @@ def customer_summary(customer_id: str):
     finally:
         cursor.close()
         conn.close()
-
 
 
 # 3. TOP SELLING PRODUCTS
@@ -124,6 +115,7 @@ def top_products(
         """
 
         cursor.execute(query, (month, limit))
+
         return cursor.fetchall()
 
     finally:
@@ -131,13 +123,18 @@ def top_products(
         conn.close()
 
 
-
 # 4. MONTHLY KPIs
 @app.get("/kpis/monthly")
 def monthly_kpis(
-    start: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
-    end: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
-    region: str = None
+    start: str = Query(
+        ...,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$"
+    ),
+    end: str = Query(
+        ...,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$"
+    ),
+    region: str | None = None
 ):
 
     if start > end:

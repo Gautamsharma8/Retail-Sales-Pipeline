@@ -1,61 +1,96 @@
+
 import pandas as pd
-import shutil
+import gdown
 from pathlib import Path
 
-# Get project folder location
+# Project folder
 ROOT = Path(__file__).resolve().parents[1]
 
-# Create raw data folder
+# Raw data folder
 RAW = ROOT / "data" / "raw"
 RAW.mkdir(parents=True, exist_ok=True)
 
-# Excel file location
-FILE = ROOT / "Retail dataset.xlsx"
+# Google Drive file ID
+FILE_ID = "1Nef3VQUCZF9rxp6KNiP23_1iClR7sPJ-"
 
-# Save original Excel file
-shutil.copy2(FILE, RAW / "source_workbook.xlsx")
+# Dataset location
+RAW_FILE = RAW / "online_retail_II.csv"
 
-# Read Excel workbook
-excel = pd.ExcelFile(FILE)
 
-print("Sheets found:", excel.sheet_names)
+# STEP 1: Download dataset if it does not exist
+def download_dataset():
 
-# Column names for Sheet2
-columns = [
-    "Invoice", "StockCode", "Description",
-    "Quantity", "InvoiceDate", "Price",
-    "Customer ID", "Country"
-]
+    if RAW_FILE.exists() and RAW_FILE.stat().st_size > 0:
+        print("Dataset already exists.")
+        print("Skipping download...")
 
-# Remove old CSV files to prevent duplicate loading
-for old_file in RAW.glob("sheet*_raw.csv"):
-    old_file.unlink()
+    else:
+        print("\nDownloading dataset from Google Drive...")
 
-# Read Sheet1 (already has headings)
-df1 = pd.read_excel(excel, sheet_name="Sheet1")
+        url = f"https://drive.google.com/uc?id={FILE_ID}"
 
-# Save Sheet1
-df1.to_csv(RAW / "sheet1_raw.csv", index=False)
+        downloaded_file = gdown.download(
+            id=FILE_ID,
+            output=str(RAW_FILE),
+            quiet=False
+        )
 
-# Read Sheet2 (does not have headings)
-df2 = pd.read_excel(
-    excel,
-    sheet_name="Sheet2",
-    header=None,
-)
+        if downloaded_file is None:
+            raise RuntimeError(
+                "Dataset download failed. "
+                "Check Google Drive sharing permissions."
+            )
 
-# Save Sheet2
-df2.to_csv(
-    RAW / "sheet2_raw.csv",
-    index=False,
-    header=False
-)
+        print("Dataset downloaded successfully!")
 
-# Count total rows
-total_rows = len(df1) + len(df2)
 
-print("Sheet1 rows:", len(df1))
-print("Sheet2 rows:", len(df2))
-print("Total raw rows:", total_rows)
-print("Raw data loaded successfully!")
-from pipeline.clean import *
+# STEP 2: Verify dataset
+def main():
+
+    download_dataset()
+
+    print("\nVerifying dataset...")
+
+    columns = [
+        "Invoice",
+        "StockCode",
+        "Description",
+        "Quantity",
+        "InvoiceDate",
+        "Price",
+        "Customer ID",
+        "Country"
+    ]
+
+    actual_columns = list(
+        pd.read_csv(RAW_FILE, nrows=0).columns
+    )
+
+    if actual_columns != columns:
+        raise ValueError(
+            f"Unexpected columns: {actual_columns}"
+        )
+
+    # Count rows
+    total_rows = 0
+
+    for chunk in pd.read_csv(
+        RAW_FILE,
+        chunksize=200000,
+        encoding="utf-8"
+    ):
+        total_rows += len(chunk)
+
+    print("\nColumns verified successfully!")
+    print("Total raw rows:", total_rows)
+
+    # STEP 3: Start cleaning
+    print("\nStarting data cleaning...")
+
+    import pipeline.clean
+
+    print("\nRetail Sales Pipeline completed!")
+
+
+if __name__ == "__main__":
+    main()

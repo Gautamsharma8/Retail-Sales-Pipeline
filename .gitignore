@@ -1,0 +1,16 @@
+
+# Python cache files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Virtual environment and secrets
+.venv/
+venv/
+.env
+
+# Large dataset files
+online_retail_II.csv
+data/raw/online_retail_II.csv
+data/raw/online_retail_backup.csv
+data/processed/cleaned_retail_data.csv
