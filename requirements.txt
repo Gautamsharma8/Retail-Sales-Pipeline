@@ -1,6 +1,7 @@
-
 fastapi
 uvicorn
 gdown
+pandas
 openpyxl
-gdown
+mysql-connector-python
+pytest
